@@ -1,0 +1,154 @@
+
+import pandas as pd
+
+
+def detect_candlestick_patterns(df):
+
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    df = df.copy()
+
+    # Standardize column names
+    df.columns = [str(col).strip().title() for col in df.columns]
+
+    required = ["Open", "High", "Low", "Close"]
+
+    for col in required:
+        if col not in df.columns:
+            raise ValueError(f"Missing required column: {col}")
+
+    for col in required:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    df = df.dropna(subset=required).copy()
+
+    if df.empty:
+        return df
+
+    # Calculate candle properties
+    df["Body"] = (df["Close"] - df["Open"]).abs()
+    df["Range"] = df["High"] - df["Low"]
+
+    df["Upper_Shadow"] = (
+        df["High"] - df[["Open", "Close"]].max(axis=1)
+    )
+
+    df["Lower_Shadow"] = (
+        df[["Open", "Close"]].min(axis=1) - df["Low"]
+    )
+
+    df["Bullish"] = df["Close"] > df["Open"]
+    df["Bearish"] = df["Close"] < df["Open"]
+
+    # Avoid division by zero
+    safe_range = df["Range"].replace(0, 1e-10)
+
+    df["Pattern"] = "No Pattern"
+    df["Signal"] = "Neutral"
+
+    # 1. Doji
+    doji = df["Body"] <= safe_range * 0.10
+    df.loc[doji, ["Pattern", "Signal"]] = ["Doji", "Neutral"]
+
+    # 2. Hammer
+    hammer = (
+        (df["Lower_Shadow"] >= 2 * df["Body"])
+        & (df["Upper_Shadow"] <= df["Body"])
+        & (df["Body"] > 0)
+    )
+
+    df.loc[hammer, ["Pattern", "Signal"]] = [
+        "Hammer", "Potential Bullish"
+    ]
+
+    # 3. Shooting Star
+    shooting_star = (
+        (df["Upper_Shadow"] >= 2 * df["Body"])
+        & (df["Lower_Shadow"] <= df["Body"])
+        & (df["Body"] > 0)
+    )
+
+    df.loc[shooting_star, ["Pattern", "Signal"]] = [
+        "Shooting Star", "Potential Bearish"
+    ]
+
+    # 4. Bullish Engulfing
+    previous_open = df["Open"].shift(1)
+    previous_close = df["Close"].shift(1)
+
+    bullish_engulfing = (
+        (previous_close < previous_open)
+        & (df["Close"] > df["Open"])
+        & (df["Open"] <= previous_close)
+        & (df["Close"] >= previous_open)
+    )
+
+    df.loc[bullish_engulfing, ["Pattern", "Signal"]] = [
+        "Bullish Engulfing", "Potential Bullish"
+    ]
+
+    # 5. Bearish Engulfing
+    bearish_engulfing = (
+        (previous_close > previous_open)
+        & (df["Close"] < df["Open"])
+        & (df["Open"] >= previous_close)
+        & (df["Close"] <= previous_open)
+    )
+
+    df.loc[bearish_engulfing, ["Pattern", "Signal"]] = [
+        "Bearish Engulfing", "Potential Bearish"
+    ]
+
+    # 6. Morning Star (simplified three-candle definition)
+    morning_star = (
+        (df["Close"].shift(2) < df["Open"].shift(2))
+        & (df["Body"].shift(1) < df["Body"].shift(2) * 0.5)
+        & (df["Close"] > df["Open"])
+        & (df["Close"] > (
+            df["Open"].shift(2) + df["Close"].shift(2)
+        ) / 2)
+    )
+
+    df.loc[morning_star, ["Pattern", "Signal"]] = [
+        "Morning Star", "Potential Bullish"
+    ]
+
+    # 7. Evening Star (simplified three-candle definition)
+    evening_star = (
+        (df["Close"].shift(2) > df["Open"].shift(2))
+        & (df["Body"].shift(1) < df["Body"].shift(2) * 0.5)
+        & (df["Close"] < df["Open"])
+        & (df["Close"] < (
+            df["Open"].shift(2) + df["Close"].shift(2)
+        ) / 2)
+    )
+
+    df.loc[evening_star, ["Pattern", "Signal"]] = [
+        "Evening Star", "Potential Bearish"
+    ]
+
+    return df
+
+
+def get_pattern_summary(df):
+
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    if "Pattern" not in df.columns:
+        df = detect_candlestick_patterns(df)
+
+    patterns = df[df["Pattern"] != "No Pattern"].copy()
+
+    if patterns.empty:
+        return pd.DataFrame(
+            columns=["Date", "Pattern", "Signal", "Close"]
+        )
+
+    columns = ["Pattern", "Signal", "Close"]
+
+    if "Date" in patterns.columns:
+        columns.insert(0, "Date")
+
+    return patterns[columns].tail(20).iloc[::-1].reset_index(drop=True)

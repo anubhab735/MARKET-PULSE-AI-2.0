@@ -11,7 +11,8 @@ from modules.news_analysis import get_stock_news, get_sentiment_summary
 from modules.emotion_analysis import analyze_emotions, get_emotion_summary
 from modules.risk_analysis import analyze_risk
 from modules.research_assistant import generate_research_report
-from modules.mutual_funds import search_mutual_funds
+from modules.mutual_funds import search_mutual_funds, load_mutual_fund_nav
+from modules.mutual_fund_models import compare_mutual_funds
 from modules.candlestick_analysis import (
     detect_candlestick_patterns,
     get_pattern_summary
@@ -63,6 +64,8 @@ if "mf_search_results" not in st.session_state:
     st.session_state["mf_search_results"] = None
 if "mf_selected_funds" not in st.session_state:
     st.session_state["mf_selected_funds"] = []
+if "mf_comparison_result" not in st.session_state:
+    st.session_state["mf_comparison_result"] = None
 
 
 
@@ -73,8 +76,8 @@ if "mf_selected_funds" not in st.session_state:
 st.divider()
 st.header("🔎 Mutual Fund Search & Selection")
 st.write(
-    "Search Indian mutual fund schemes and select up to five "
-    "funds for the upcoming comparative model evaluation."
+    "Search Indian mutual fund schemes, select up to five funds, "
+    "and compare five machine-learning models on historical NAV data."
 )
 st.caption(
     "Fund scheme names and codes are retrieved from MFapi.in. "
@@ -186,10 +189,168 @@ st.progress(len(selected_funds) / 5)
 st.caption(f"{len(selected_funds)} of 5 funds selected.")
 
 if len(selected_funds) == 5:
-    st.success(
-        "Five funds selected. The next implementation step will load "
-        "their historical NAV data and prepare the five-model comparison."
+    st.success("Five funds selected and ready for model evaluation.")
+
+if selected_funds:
+    st.caption(
+        "The model comparison is a historical experiment. Directional "
+        "classification metrics are not a guarantee of future performance."
     )
+    if st.button("Run Five-Model Mutual Fund Comparison", key="run_mf_models"):
+        try:
+            prepared_funds = []
+            progress = st.progress(0)
+            status = st.empty()
+            for fund_index, fund in enumerate(selected_funds, start=1):
+                status.write(
+                    f"Loading NAV history for {fund['scheme_name']} "
+                    f"({fund_index}/{len(selected_funds)})..."
+                )
+                nav_history = load_mutual_fund_nav(fund["scheme_code"])
+                prepared_funds.append({
+                    **fund,
+                    "nav_data": nav_history,
+                })
+                progress.progress(fund_index / len(selected_funds))
+
+            status.write("Training and evaluating five models for each fund...")
+            st.session_state["mf_comparison_result"] = compare_mutual_funds(
+                prepared_funds
+            )
+            status.empty()
+            progress.empty()
+            st.success("Mutual fund model comparison completed.")
+        except Exception as mf_model_error:
+            st.session_state["mf_comparison_result"] = None
+            st.error(f"Mutual fund comparison failed: {mf_model_error}")
+
+mf_results_comparison = st.session_state.get("mf_comparison_result")
+if mf_results_comparison:
+    st.divider()
+    st.header("📊 Mutual Fund Five-Model Evaluation")
+    all_prediction_frames = []
+
+    for fund_result in mf_results_comparison:
+        st.subheader(fund_result["scheme_name"])
+        st.caption(
+            f"Scheme code: {fund_result['scheme_code']} | "
+            f"NAV observations: {fund_result['observations']} | "
+            f"Training rows: {fund_result['training_observations']} | "
+            f"Test rows: {fund_result['testing_observations']}"
+        )
+        st.dataframe(
+            fund_result["metrics"].round(4),
+            use_container_width=True,
+            hide_index=True,
+        )
+        all_prediction_frames.append(fund_result["predictions"])
+
+        roc_curves = fund_result["roc_curves"]
+        if roc_curves:
+            roc_rows = []
+            for model_name, curve in roc_curves.items():
+                roc_rows.extend([
+                    {
+                        "False Positive Rate": x,
+                        "True Positive Rate": y,
+                        "Model": f"{model_name} (AUC {curve['AUC']:.3f})",
+                    }
+                    for x, y in zip(curve["FPR"], curve["TPR"])
+                ])
+            st.plotly_chart(
+                px.line(
+                    pd.DataFrame(roc_rows),
+                    x="False Positive Rate",
+                    y="True Positive Rate",
+                    color="Model",
+                    title=f"Directional ROC Curves — {fund_result['scheme_name']}",
+                ),
+                use_container_width=True,
+            )
+        else:
+            st.info(
+                "ROC-AUC is unavailable for this fund's test window because "
+                "the actual direction contains only one class (all up or all down)."
+            )
+
+        pr_curves = fund_result["pr_curves"]
+        if pr_curves:
+            pr_rows = []
+            for model_name, curve in pr_curves.items():
+                pr_rows.extend([
+                    {
+                        "Recall": x,
+                        "Precision": y,
+                        "Model": f"{model_name} (AP {curve['AUC']:.3f})",
+                    }
+                    for x, y in zip(curve["Recall"], curve["Precision"])
+                ])
+            st.plotly_chart(
+                px.line(
+                    pd.DataFrame(pr_rows),
+                    x="Recall",
+                    y="Precision",
+                    color="Model",
+                    title=f"Precision–Recall Curves — {fund_result['scheme_name']}",
+                ),
+                use_container_width=True,
+            )
+        else:
+            st.info(
+                "Precision–Recall AUC is unavailable because the test window "
+                "does not contain both upward and downward observations."
+            )
+
+    if all_prediction_frames:
+        combined_predictions = pd.concat(all_prediction_frames, ignore_index=True)
+        st.divider()
+        st.subheader("NAV Prediction Error Boxplot")
+        st.write(
+            "Each box shows the distribution of signed test-set NAV errors "
+            "(actual NAV minus predicted NAV) for one model and fund."
+        )
+        boxplot_fig = px.box(
+            combined_predictions,
+            x="Model",
+            y="Prediction Error",
+            color="Fund",
+            points="outliers",
+            title="NAV Prediction Error Distribution by Model and Fund",
+        )
+        st.plotly_chart(boxplot_fig, use_container_width=True)
+
+        st.subheader("Actual vs Predicted NAV")
+        chosen_fund_name = st.selectbox(
+            "Choose a fund to inspect",
+            options=[item["scheme_name"] for item in mf_results_comparison],
+            key="mf_prediction_fund_view",
+        )
+        chosen_predictions = combined_predictions[
+            combined_predictions["Fund"] == chosen_fund_name
+        ]
+        chosen_long = chosen_predictions.melt(
+            id_vars=["Date", "Model"],
+            value_vars=["Actual NAV", "Predicted NAV"],
+            var_name="Series",
+            value_name="NAV",
+        )
+        nav_chart = px.line(
+            chosen_long,
+            x="Date",
+            y="NAV",
+            color="Model",
+            line_dash="Series",
+            title=f"Actual vs Predicted NAV — {chosen_fund_name}",
+        )
+        st.plotly_chart(nav_chart, use_container_width=True)
+
+        st.download_button(
+            "Download All Mutual Fund Model Results",
+            data=combined_predictions.to_csv(index=False),
+            file_name="MarketPulseAI_Mutual_Fund_Predictions.csv",
+            mime="text/csv",
+            key="download_mf_predictions",
+        )
 
 
 # ==========================================================

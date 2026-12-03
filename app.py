@@ -11,6 +11,7 @@ from modules.news_analysis import get_stock_news, get_sentiment_summary
 from modules.emotion_analysis import analyze_emotions, get_emotion_summary
 from modules.risk_analysis import analyze_risk
 from modules.research_assistant import generate_research_report
+from modules.mutual_funds import search_mutual_funds
 from modules.candlestick_analysis import (
     detect_candlestick_patterns,
     get_pattern_summary
@@ -50,12 +51,141 @@ session_defaults = {
     "emotion_summary": None,
     "risk_data": None,
     "risk_rate": 0.0,
-    "prediction_data": None
+    "prediction_data": None,
+    "mf_search_results": None,
+    "mf_selected_funds": []
 }
 
 for key, value in session_defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value
+
+
+
+# ==========================================================
+# MUTUAL FUND SEARCH AND FIVE-FUND SELECTION
+# ==========================================================
+
+st.divider()
+st.header("🔎 Mutual Fund Search & Selection")
+st.write(
+    "Search Indian mutual fund schemes and select up to five "
+    "funds for the upcoming comparative model evaluation."
+)
+st.caption(
+    "Fund scheme names and codes are retrieved from MFapi.in. "
+    "This is an educational research feature, not an investment recommendation."
+)
+
+with st.form("mutual_fund_search_form"):
+    mf_query = st.text_input(
+        "Search by fund name or fund house",
+        placeholder="Example: HDFC, SBI, ICICI Prudential, Nifty 50"
+    )
+    mf_search_submitted = st.form_submit_button("Search Mutual Funds")
+
+if mf_search_submitted:
+    if len(mf_query.strip()) < 2:
+        st.warning("Please enter at least two characters to search.")
+    else:
+        try:
+            with st.spinner("Searching mutual fund schemes..."):
+                st.session_state["mf_search_results"] = search_mutual_funds(
+                    mf_query.strip()
+                )
+            if st.session_state["mf_search_results"].empty:
+                st.info("No matching schemes found. Try another search.")
+            else:
+                st.success(
+                    f"Found {len(st.session_state['mf_search_results'])} matching schemes."
+                )
+        except Exception as mf_error:
+            st.error(f"Mutual fund search failed: {mf_error}")
+
+mf_results = st.session_state.get("mf_search_results")
+
+if mf_results is not None and not mf_results.empty:
+    st.subheader("Search Results")
+    st.dataframe(
+        mf_results.rename(
+            columns={
+                "schemeCode": "Scheme Code",
+                "schemeName": "Scheme Name"
+            }
+        ),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    mf_options = {
+        f"{row['schemeName']} (Code: {row['schemeCode']})": {
+            "scheme_code": str(row["schemeCode"]),
+            "scheme_name": str(row["schemeName"])
+        }
+        for _, row in mf_results.iterrows()
+    }
+    selected_label = st.selectbox(
+        "Choose a fund to add",
+        options=list(mf_options.keys()),
+        key="mf_fund_to_add"
+    )
+
+    if st.button("➕ Add Fund to Comparison", key="add_mf_fund"):
+        chosen_fund = mf_options[selected_label]
+        current_funds = st.session_state["mf_selected_funds"]
+        existing_codes = {fund["scheme_code"] for fund in current_funds}
+
+        if chosen_fund["scheme_code"] in existing_codes:
+            st.warning("This fund is already in your comparison list.")
+        elif len(current_funds) >= 5:
+            st.warning("You can select a maximum of five mutual funds.")
+        else:
+            current_funds.append(chosen_fund)
+            st.session_state["mf_selected_funds"] = current_funds
+            st.success(f"Added: {chosen_fund['scheme_name']}")
+            st.rerun()
+
+st.subheader("Your Five-Fund Comparison List")
+selected_funds = st.session_state["mf_selected_funds"]
+
+if selected_funds:
+    selected_table = pd.DataFrame([
+        {
+            "No.": index + 1,
+            "Fund Name": fund["scheme_name"],
+            "Scheme Code": fund["scheme_code"]
+        }
+        for index, fund in enumerate(selected_funds)
+    ])
+    st.dataframe(selected_table, use_container_width=True, hide_index=True)
+
+    remove_labels = {
+        f"{fund['scheme_name']} (Code: {fund['scheme_code'])": fund["scheme_code"]
+        for fund in selected_funds
+    }
+    fund_to_remove = st.selectbox(
+        "Select a fund to remove",
+        options=list(remove_labels.keys()),
+        key="mf_fund_to_remove"
+    )
+    if st.button("Remove Selected Fund", key="remove_mf_fund"):
+        remove_code = remove_labels[fund_to_remove]
+        st.session_state["mf_selected_funds"] = [
+            fund for fund in selected_funds
+            if fund["scheme_code"] != remove_code
+        ]
+        st.rerun()
+else:
+    st.info("No funds selected yet. Search above and add up to five funds.")
+
+st.progress(len(selected_funds) / 5)
+st.caption(f"{len(selected_funds)} of 5 funds selected.")
+
+if len(selected_funds) == 5:
+    st.success(
+        "Five funds selected. The next implementation step will load "
+        "their historical NAV data and prepare the five-model comparison."
+    )
 
 
 # ==========================================================

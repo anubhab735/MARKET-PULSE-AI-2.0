@@ -8,3 +8,4 @@ feedparser
 vaderSentiment
 xgboost
 tensorflow==2.22.0
+requests

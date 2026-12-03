@@ -160,7 +160,7 @@ if selected_funds:
     st.dataframe(selected_table, use_container_width=True, hide_index=True)
 
     remove_labels = {
-        f"{fund['scheme_name']} (Code: {fund['scheme_code'])": fund["scheme_code"]
+        f"{fund['scheme_name']} (Code: {fund['scheme_code']})": fund["scheme_code"]
         for fund in selected_funds
     }
     fund_to_remove = st.selectbox(

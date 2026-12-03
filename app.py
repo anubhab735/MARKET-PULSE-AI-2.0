@@ -51,14 +51,18 @@ session_defaults = {
     "emotion_summary": None,
     "risk_data": None,
     "risk_rate": 0.0,
-    "prediction_data": None,
-    "mf_search_results": None,
-    "mf_selected_funds": []
+    "prediction_data": None
 }
 
 for key, value in session_defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value
+
+# Keep mutual fund selections independent from the stock dashboard filters.
+if "mf_search_results" not in st.session_state:
+    st.session_state["mf_search_results"] = None
+if "mf_selected_funds" not in st.session_state:
+    st.session_state["mf_selected_funds"] = []
 
 
 
